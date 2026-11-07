@@ -89,6 +89,12 @@ A desktop agent app runs some scheduled jobs on the laptop and records each run 
 
 The check now opens every store it knows about, read-only, and uses the one with the newest recorded run, and it writes down which store the verdict came from. A store only records runs that happened, so taking the newest cannot hide a real stall: a stall that shows in every store still pages, and a pause recorded in the live store is not hidden by an old active row in the frozen one. A store name the check does not know about still reads as stale, which is the loud direction. [`stores.py`](../stores.py) is the selection rule over a synthetic table.
 
+## Wider rules, same intake
+
+On 2026-11-06 the local rules of an award alert monitor were widened so that more leads would qualify. The next day a read-only check found that the wider scope could not have produced a single alert. The monitor's own API search had been off behind a flag since an earlier change, and its cache held only months-old data for the new scope. Everything the rules saw came from provider-side alert subscriptions, and those still carried the old, narrower limits. A lead above the old limits never became an email, so the new rules were never asked about it. The agent first said it had confirmed in code that alerts came from its own polling, missed that a flag had turned that path off, and corrected itself the same day from a later run's evidence: a check has to follow the live path end to end (flags, upstream filters, cache age), not one function in isolation.
+
+The lesson: a rule change is not done until the intake that feeds it covers the new scope. Here that meant widening the provider subscriptions to match the rules and feeding one synthetic email per new scope through both hosts. No real hit on the new scope has been observed yet, so the change is recorded as configured, not proven.
+
 ## A refused run is not an attempt
 
 A scheduled job sends a queued batch of items to a hosted model for scoring, with a daily cap on items and two attempts per input window. On 2026-10-28 the provider refused a run with a spend-limit message: exit status 1, nothing scored, no tokens used. The job's ledger recorded it like any other run, so the whole batch was charged against the day's cap and the run counted as an attempt. The rest of that day's work did not run.
