@@ -5,10 +5,11 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from acceptance import classify, decide
 from budget import budget, classify_run, record, settle
+from catalog_sync import Source, closure, mark, pending, tick as catalog_tick
 from delivery import DeliveryLedger
 from listener import check
 from reliability import AlertGate, job_health
-from sleep_aware import tick
+from sleep_aware import tick as sleep_tick
 from stores import scheduler_health
 
 
@@ -148,10 +149,45 @@ def sleep_demo():
                 seen = {name: lid_closed - 60 for name in seen}  # nothing ran while the lid was closed
             elif odd == "receipts":
                 seen["receipts"] = start
-            row = tick(state, now, seen)
+            row = sleep_tick(state, now, seen)
             state, notices = row["state"], notices + [n["kind"] for n in row["notices"]]
             now += 300
         print(f"{label:12} {row['decision']:9} {sorted(set(row['readers'].values()))} notices so far={notices}")
+
+
+def catalog_demo():
+    print("\nCatalog sync (a directory of publishers, then each publisher's releases)")
+    pages, down, week = {"ash": [(101, "ash 1.0")], "birch": [(102, "birch 0.9")]}, set(), 7 * 86400
+
+    def read(unit):
+        names = sorted(pages)
+        if unit["kind"] == "directory":
+            return {"records": [{"layer": "publisher", "identity": "pub:" + n, "hash": n} for n in names],
+                    "units": [{"kind": "releases", "publisher": n} for n in names]}
+        if unit["publisher"] in down:
+            raise TimeoutError("synthetic timeout")
+        return {"records": [{"layer": "release", "identity": f"rel:{seq}", "hash": title,
+                             "data": {"publisher": unit["publisher"], "seq": seq}} for seq, title in pages[unit["publisher"]]],
+                "read_publisher": unit["publisher"]}
+
+    source, state = Source("demo-catalog"), {}
+    for label, at, change in (("baseline", 0, None), ("birch timeout", week, "partial"), ("birch back", 2 * week, "empty"),
+                              ("rerun", 2 * week + 60, None)):
+        if change == "partial":
+            pages["ash"].append((103, "ash 1.1"))
+            pages["cedar"] = [(50, "cedar 0.1"), (104, "cedar 0.2")]
+            down.add("birch")
+        elif change == "empty":
+            down.clear()
+            pages["birch"] = []
+        state, report = catalog_tick(state, source, at, read, force=label == "rerun")
+        done, row = report["finished"], state[source.id]
+        ids = pending(state, source.id, "score")
+        state = mark(state, source.id, ids, "score")
+        print(f"{label:14} complete={str(done['complete']):5} new={len(done['new_candidates'])} "
+              f"catch-up={len(done['baseline_catchup'])} missing={done['counts']['release']['missing']} "
+              f"scored={len(ids)} watermark={row['last_full_success']['cutoff']}")
+    print(f"{'rel:102':14} {closure(state, source, 'rel:102', 'error')} (absent, but an unreadable page closes nothing)")
 
 
 def main():
@@ -163,6 +199,7 @@ def main():
         store_demo(temp)
     budget_demo()
     sleep_demo()
+    catalog_demo()
     print("Delivery acknowledgements and sends above are simulated. No notification was sent.")
 
 
