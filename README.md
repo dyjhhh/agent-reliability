@@ -8,7 +8,7 @@
 
 ## Applying this on an engineering team
 
-- **On-call paging for agent services.** Page only after observations spaced in time, suppress while the host itself is degraded, and dedupe so one incident sends one notice ([`reliability.py`](reliability.py)).
+- **On-call paging for agent services.** Page only after observations spaced in time, suppress while the host itself is degraded, and dedupe so one incident sends one notice ([`reliability.py`](reliability.py)). Count staleness only while the host is awake, so a laptop that slept overnight is not an outage ([`sleep_aware.py`](sleep_aware.py)).
 - **Outcome checks, not step checks.** A daily audit compares the source inbox with the delivery ledger and re-queues what is missing; it re-queues exactly the message the old ordering lost ([`delivery.py`](delivery.py)).
 - **Stale proof is a reminder, not a page.** Expired end-to-end evidence produces one retest reminder; only a recorded failure pages ([`acceptance.py`](acceptance.py)).
 - **Test isolation in CI.** Every suite runs in a fresh HOME under `env -i`, and the run fails if real state files changed ([`tests/run-isolated.sh`](tests/run-isolated.sh)).
@@ -23,13 +23,13 @@ To run the demo and each suite separately:
 
 ```sh
 python3 demo.py
-bash tests/run-isolated.sh                 # 87 unittest cases for the eight Python modules, fresh HOME, env -i
+bash tests/run-isolated.sh                 # 102 unittest cases for the nine Python modules, fresh HOME, env -i
 bash tests/test_notify_guard.sh            # 10 bash cases for guards/notify-guard.sh
 ```
 
 `make test` runs both, plus 5 unittest cases for the pattern scanner in `tools/`. The Python suites run only through `tests/run-isolated.sh`, which fails the run if the real state directory changed.
 
-The demo walks through boot suppression, a degraded host, spaced confirmation, a failed delivery, a retry, deduplication, escalation, and recovery. It then polls a synthetic inbox through a fetch timeout and a failed list call, audits it, and runs a listener that stays alive while it stops receiving. Last, it re-reads expired test evidence for 32 simulated hours, reads a scheduler from an old and a new store, and records a spend-limit refusal before a complete run. Its SQLite databases live in a temporary directory and are removed afterward.
+The demo walks through boot suppression, a degraded host, spaced confirmation, a failed delivery, a retry, deduplication, escalation, and recovery. It then polls a synthetic inbox through a fetch timeout and a failed list call, audits it, and runs a listener that stays alive while it stops receiving. Last, it re-reads expired test evidence for 32 simulated hours, reads a scheduler from an old and a new store, records a spend-limit refusal before a complete run, and closes a laptop lid for eight hours before one reader breaks while awake. Its SQLite databases live in a temporary directory and are removed afterward.
 
 ## Decisions worth inspecting
 
@@ -52,9 +52,10 @@ The demo walks through boot suppression, a degraded host, spaced confirmation, a
 | A test run with the real HOME wrote fixtures into production state, and a health check sent notices about them | `tests/run-isolated.sh` gives every suite a fresh temporary HOME and `env -i`, and fingerprints the real state directory before and after; `state_guard.guard_write` refuses writes inside the account's real home during a test | A fixture that writes past the guard with a plain `open()` fails the run with exit 3; inherited variables do not reach the tests; a symlink into the real home is refused |
 | Expired end-to-end test evidence was reported as an outage for 32 hours | `acceptance.decide` sends one yellow retest reminder per newly due set and one green notice when every announced item passes; only an explicit failed test pages | 384 checks of the same expired evidence give one reminder and no page; a failed retest pages every time and never clears; an unreadable receipt changes nothing |
 | An app update moved the scheduler's run record to a new database and the health check kept reading the frozen one | `stores.scheduler_health` opens every known store read-only, uses the one with the newest run and names it in the verdict | The live store wins in either order; a stall in every store is still stale; a pause in the live store is not hidden; reading changes no file |
+| A laptop sleep or reboot sent a fault notice and a recovery notice minutes apart, and a reader that wrote during the check looked newer than the check's clock | `sleep_aware.tick` counts staleness from the later of the last good read and the host's wake, accepts a read up to two minutes after `now`, needs the same fault in two consecutive samples, and sends one recovery notice after 30 minutes of fresh reads | Eight hours asleep sends nothing; a reader that breaks while awake pages once and recovers once; a reader still waiting after wake is not a recovery; losing the saved sample does not close an open incident |
 | A spend-limit refusal scored nothing but used the day's cap and an attempt | `budget.classify_run` recognizes the refusal; `record` writes it uncharged; `settle` keeps the queue and watermark | Three refusals and a success charge the batch once; a run that scored anything is partial and charged; a crash is still an attempt |
 
-Start with [`reliability.py`](reliability.py), then read the [tests](tests/test_reliability.py) and [design notes](docs/design.md). [`schedule.py`](schedule.py) and its [tests](tests/test_schedule.py) cover scheduling. [`delivery.py`](delivery.py) and [`listener.py`](listener.py), with the [delivery tests](tests/test_delivery.py) and [listener tests](tests/test_listener.py), cover forwarded messages and chat listeners. [`state_guard.py`](state_guard.py), [`acceptance.py`](acceptance.py), [`stores.py`](stores.py) and [`budget.py`](budget.py), with their [tests](tests/), come from four incidents in late October 2026. [Operations notes](docs/operations-notes.md) record lessons from the private deployment, whose scripts are not published.
+Start with [`reliability.py`](reliability.py), then read the [tests](tests/test_reliability.py) and [design notes](docs/design.md). [`schedule.py`](schedule.py) and its [tests](tests/test_schedule.py) cover scheduling. [`delivery.py`](delivery.py) and [`listener.py`](listener.py), with the [delivery tests](tests/test_delivery.py) and [listener tests](tests/test_listener.py), cover forwarded messages and chat listeners. [`state_guard.py`](state_guard.py), [`acceptance.py`](acceptance.py), [`stores.py`](stores.py) and [`budget.py`](budget.py), with their [tests](tests/), come from four incidents in late October 2026. [`sleep_aware.py`](sleep_aware.py) and its [tests](tests/test_sleep_aware.py) cover host sleep. [Operations notes](docs/operations-notes.md) record lessons from the private deployment, whose scripts are not published.
 
 ## Where the output guard fits
 
@@ -81,6 +82,7 @@ A polling job can look healthy at every step and still lose a message. In the pr
 - `acceptance.py` takes the receipt as caller-reported facts and does not check who made an observation. Pages are returned for the alert gate, which handles their confirmation and dedupe; the reminder and green notices are returned once and are the caller's to deliver.
 - `stores.py` knows only the store paths it is given and a synthetic `jobs` table. A store it was not told about is invisible, which reads as stale rather than healthy. It compares run times across stores and assumes their clocks agree.
 - `budget.py` recognizes spend, usage and credit limit messages in English. A rate limit, a timeout or a refusal worded differently is a failure and is charged. A refusal is retried on every tick with no backoff; how often to tick is left to the scheduler.
+- `sleep_aware.py` infers sleep from gaps between its own ticks, or from a wake time the caller passes. A watchdog that stops for longer than `wake_gap` on a host that never slept looks the same as a sleep, so something else has to watch the watchdog. A reader that broke before the lid closed pages `stale_after` plus one sample after wake, not at wake. Reader times are caller-reported; the module does not read the host's power log or the scheduler.
 - Suppression does not erase the observation. Decisions remain in the local event table for inspection. This demo does not dispatch suppressed events to a maintenance system.
 
 The tests are deterministic failure-path checks, not an uptime claim or a load benchmark. No private logs, credentials, contacts, or host-control scripts are needed.

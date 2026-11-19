@@ -8,6 +8,7 @@ from budget import budget, classify_run, record, settle
 from delivery import DeliveryLedger
 from listener import check
 from reliability import AlertGate, job_health
+from sleep_aware import tick
 from stores import scheduler_health
 
 
@@ -131,6 +132,28 @@ def budget_demo():
               f"queue={len(state['queue'])}")
 
 
+def sleep_demo():
+    print("\nLaptop sleep (every reader eight hours behind at wake, then one reader breaks while awake)")
+    state, notices, now = {}, [], 36000
+    phases = [("awake", 3600, None), ("woke", 300, "asleep"), ("awake", 3600, None),
+              ("broken", 7200, "receipts"), ("fixed", 3600, None)]
+    lid_closed = now + 3600
+    for label, length, odd in phases:
+        if odd == "asleep":
+            now += 8 * 3600
+        start = now
+        while now < start + length:
+            seen = {name: now - 60 for name in ("mail", "receipts", "worker")}
+            if odd == "asleep":
+                seen = {name: lid_closed - 60 for name in seen}  # nothing ran while the lid was closed
+            elif odd == "receipts":
+                seen["receipts"] = start
+            row = tick(state, now, seen)
+            state, notices = row["state"], notices + [n["kind"] for n in row["notices"]]
+            now += 300
+        print(f"{label:12} {row['decision']:9} {sorted(set(row['readers'].values()))} notices so far={notices}")
+
+
 def main():
     with TemporaryDirectory() as temp:
         alert_demo(temp)
@@ -139,6 +162,7 @@ def main():
         evidence_demo()
         store_demo(temp)
     budget_demo()
+    sleep_demo()
     print("Delivery acknowledgements and sends above are simulated. No notification was sent.")
 
 

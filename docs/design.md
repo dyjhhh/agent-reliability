@@ -66,6 +66,15 @@ flowchart LR
 - A gap or an inconclusive id sequence is reported and never restarts anything. Restarting cannot recover updates another consumer already took.
 - `down` is left to the process check. This module adds the receiving check on top of it and does not replace it.
 
+## Sleep-aware staleness
+
+[`sleep_aware.py`](../sleep_aware.py) is a pure function over one watchdog tick: reader times in, saved state and returned notices out.
+
+- Age is measured from the later of the last good read and the start of the current awake period. After a wake, every reader gets one full `stale_after` to run before it can be stale; until then it is `waiting`.
+- `waiting` is neither a fault nor a recovery. An open incident stays open and its recovery hold restarts, because silence after a wake is not evidence that a broken reader works again.
+- Confirmation needs the same fault in the previous sample, no more than `confirm_gap` earlier. A sample after a missed run is a first sample again.
+- One `open` notice per incident and one `recovered` notice after `clear_hold` of fresh reads. A fault inside the hold restarts it without a notice, so a flap never produces a recovery.
+
 ## What changed for publication
 
 The release adds transactional decisions, input validation, explicit delivery acknowledgement and concurrency tests. The fixture timeline is invented and does not reproduce a private incident. The release does not claim these new components are deployed in the original runtime.
@@ -75,3 +84,5 @@ The release adds transactional decisions, input validation, explicit delivery ac
 `guards/notify-guard.sh` is adapted from the private guard: its patterns are the same, the first lines are read with bash builtins instead of a pipe, and its test fixtures are neutral sentences.
 
 `state_guard.py`, `acceptance.py`, `stores.py` and `budget.py` are new implementations of fixes the private system gained after four incidents in late October 2026; the private scripts read real state files, a desktop app's databases and a scoring job's ledger, and are not published. They differ on purpose in four places: the private write guard protects one history file, while `guard_write` covers any writer that calls it and takes the real home from the password database; the private acceptance check also verifies who made each observation, which `acceptance.py` leaves to the caller; when no store can be read, the private check falls back to the legacy store path, while `stores.py` returns `unknown`; and the private job recognizes one phrasing of a spend or usage limit, while `budget.py` also accepts "limit reached" and credit limits. Their fixtures are synthetic: invented item names, jobs and times, not the incidents' data.
+
+`sleep_aware.py` combines two private fixes: a check that restarts an awake clock when its own runs stop for 30 minutes (October 2026), and the November 18, 2026 change that accepts reads written during the check and waits for two consecutive samples before paging on faults only the laptop reports. It differs on purpose in three places: the private awake rule applies to one scheduled job and this one applies to every reader; the private confirmation applies only to faults the laptop reports, while here every fault needs it; and the private recovery hold counts any sample without a paging fault, while here only fresh reads count. The fixtures are invented reader names and times.
