@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
 from acceptance import classify, decide
 from budget import budget, classify_run, record, settle
@@ -9,6 +10,7 @@ from catalog_sync import Source, closure, mark, pending, tick as catalog_tick
 from delivery import DeliveryLedger
 from listener import check
 from reliability import AlertGate, job_health
+from route_fallback import Route, run as route_run
 from sleep_aware import tick as sleep_tick
 from stores import scheduler_health
 
@@ -190,6 +192,25 @@ def catalog_demo():
     print(f"{'rel:102':14} {closure(state, source, 'rel:102', 'error')} (absent, but an unreadable page closes nothing)")
 
 
+def route_demo():
+    print("\nRoute fallback (overlay VPN first, local network second; no socket is opened)")
+    routes = (Route("overlay", "agent-host.overlay.example"), Route("local", "agent-host.local", connect_timeout=4))
+    timed_out = "ssh: connect to host agent-host.overlay.example port 22: Operation timed out"
+    dropped = "Connection to agent-host.overlay.example closed by remote host."
+    for label, first in (("overlay up", (0, "")), ("overlay dead", (255, timed_out)), ("dropped", (255, dropped)),
+                         ("remote error", (1, "Traceback: synthetic"))):
+        ran = []
+
+        def runner(argv, **kwargs):
+            code, err = first if not ran else (0, "")
+            ran.append(argv[6].split("=", 1)[1])
+            return subprocess.CompletedProcess(argv, code, "", err)
+
+        _, receipt = route_run(runner, "agent-host", ["receive", "--append"], routes, input="{}")
+        print(f"{label:14} route={receipt['route']:8} {receipt['stopped']:13} attempts={len(ran)} "
+              f"primary_down={receipt['primary_down']}")
+
+
 def main():
     with TemporaryDirectory() as temp:
         alert_demo(temp)
@@ -200,6 +221,7 @@ def main():
     budget_demo()
     sleep_demo()
     catalog_demo()
+    route_demo()
     print("Delivery acknowledgements and sends above are simulated. No notification was sent.")
 
 

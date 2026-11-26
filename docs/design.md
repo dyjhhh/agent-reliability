@@ -75,6 +75,16 @@ flowchart LR
 - Confirmation needs the same fault in the previous sample, no more than `confirm_gap` earlier. A sample after a missed run is a first sample again.
 - One `open` notice per incident and one `recovered` notice after `clear_hold` of fresh reads. A fault inside the hold restarts it without a notice, so a flap never produces a recovery.
 
+## Route fallback
+
+[`route_fallback.py`](../route_fallback.py) tries SSH routes in order and decides after each attempt whether the next route is safe.
+
+- The question is not whether the call failed but whether a session ever existed. Only a status of 255 with nothing but pre-session lines on stderr moves on. Any other line, including output from the remote command, makes the attempt `uncertain`.
+- A connect or lookup error counts only when it names the route's own host. A remote command that runs its own ssh to another host and fails prints the same kind of line, and retrying on it would run the outer command twice.
+- A changed host key, uncaptured stderr and a subprocess timeout all stop the run. The first is a security signal; the other two leave no way to tell whether the command ran.
+- A subprocess timeout must be longer than every route's connect timeout, or a dead route would time out as `uncertain` and never fall through. `run` refuses that configuration instead of silently losing the fallback.
+- The receipt names the route used and sets `primary_down` when the first route never connected, so a push that worked over the second route still reports that the first one is broken.
+
 ## What changed for publication
 
 The release adds transactional decisions, input validation, explicit delivery acknowledgement and concurrency tests. The fixture timeline is invented and does not reproduce a private incident. The release does not claim these new components are deployed in the original runtime.
@@ -88,3 +98,5 @@ The release adds transactional decisions, input validation, explicit delivery ac
 `sleep_aware.py` combines two private fixes: a check that restarts an awake clock when its own runs stop for 30 minutes (October 2026), and the November 18, 2026 change that accepts reads written during the check and waits for two consecutive samples before paging on laptop and reader faults. It differs on purpose in three places: the private awake rule applies to one scheduled job and this one applies to every reader; the private confirmation applies to laptop and reader faults only, while here every fault needs it; and the private recovery hold counts any sample without a paging fault, while here only fresh reads count. The fixtures are invented reader names and times.
 
 `catalog_sync.py` is a new implementation of the incremental read rules of a private weekly watcher; the private module reads several public sites and is not published. It differs on purpose in four places: the private watcher retries a failed unit on later ticks with a backoff, while `tick` retries inside the cycle at once; the private catch-up line is one source's numeric id plus a publication-date rule for another, while `catalog_sync.py` has one integer sequence; the private closure is a separate check that needs consecutive daily complete inventories and, for some items, a manual check, while `closure` counts complete cycles and takes the item's own page as the second signal; and the private watcher clears a missing mark only on a complete cycle, while here any successful sighting clears it. Its fixtures are invented publishers and releases, not the private watcher's data.
+
+`route_fallback.py` and `guards/route-probe.sh` are new implementations of the transport fix the private system gained on 2026-11-25; the private module serves one fixed host alias with two routes and is not published. They differ on purpose in four places: the private check accepts a pre-session phrase anywhere in stderr, while `classify` needs every line to be a pre-session line and the connect or lookup line to name the route's own host; the private module does not compare the subprocess timeout with the connect timeout, while `run` refuses a timeout that would hide a dead route; the private module tags the result with the route, while `run` returns a receipt that also lists every attempt and flags a dead primary; and the private shell probe falls back on any probe failure, while `pick_route` stops on a host key that failed verification. The hosts and commands in the tests are invented.
