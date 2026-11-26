@@ -63,6 +63,11 @@ class ClassifyTests(unittest.TestCase):
             with self.subTest(code=code, err=err):
                 self.assertEqual(classify(OVERLAY, code, err), "uncertain")
 
+    def test_a_mixed_case_host_matches_the_lower_case_name_ssh_prints(self):
+        route = Route("local", "Agent-Host.local")
+        self.assertEqual(classify(route, 255, REFUSED_LOCAL), "never-connected")
+        self.assertEqual(classify(route, 255, NESTED), "uncertain")
+
     def test_a_connect_error_for_the_other_route_does_not_count(self):
         self.assertEqual(classify(OVERLAY, 255, REFUSED_LOCAL), "uncertain")
 

@@ -24,7 +24,7 @@ To run the demo and each suite separately:
 
 ```sh
 python3 demo.py
-bash tests/run-isolated.sh                 # 140 unittest cases for the eleven Python modules, fresh HOME, env -i
+bash tests/run-isolated.sh                 # 141 unittest cases for the eleven Python modules, fresh HOME, env -i
 bash tests/test_notify_guard.sh            # 10 bash cases for guards/notify-guard.sh
 bash tests/test_route_probe.sh             # 9 bash cases for guards/route-probe.sh
 ```

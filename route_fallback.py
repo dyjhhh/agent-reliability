@@ -67,7 +67,8 @@ def ssh_argv(route, alias, remote, ssh="ssh"):
 
 
 def _primary(host):
-    h = re.escape(host)
+    # OpenSSH prints the host name in lower case, so "Agent-Host.local" appears as "agent-host.local".
+    h = f"(?i:{re.escape(host)})"
     return (re.compile(rf"ssh: connect to host {h} port \d+: .+"),
             re.compile(rf"ssh: Could not resolve hostname {h}: .+"),
             re.compile(r"Connection timed out during banner exchange"),
