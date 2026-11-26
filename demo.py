@@ -1,5 +1,7 @@
 """Synthetic timeline, explicit clock, temporary database, no messages sent."""
 from contextlib import closing
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -9,6 +11,7 @@ from budget import budget, classify_run, record, settle
 from catalog_sync import Source, closure, mark, pending, tick as catalog_tick
 from delivery import DeliveryLedger
 from listener import check
+from quarantine import Consumer
 from reliability import AlertGate, job_health
 from route_fallback import Route, run as route_run
 from sleep_aware import tick as sleep_tick
@@ -211,10 +214,45 @@ def route_demo():
               f"primary_down={receipt['primary_down']}")
 
 
+def quarantine_demo(temp):
+    print("\nPoison message (an invite with an empty plain part, and one message with no readable text)")
+    def mail(*parts):
+        message = MIMEMultipart("alternative")
+        for body, subtype in parts:
+            message.attach(MIMEText(body, subtype))
+        return message.as_bytes()
+
+    invite = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Planning review\r\nDTSTART:20261130T150000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    inbox = {"note-1": mail(("first", "plain")), "invite": mail(("", "plain"), (invite, "calendar")),
+             "blank": mail(("", "plain"), ("<p> </p>", "html")), "note-2": mail(("second", "plain"))}
+
+    class Source:
+        def list(self, after):
+            return [(seq, key) for seq, key in enumerate(inbox, start=1) if seq > after]
+
+        def fetch(self, key):
+            return inbox[key]
+
+    handled = []
+    consumer = Consumer(Path(temp) / "quarantine.sqlite")
+    try:
+        row = consumer.run(Source(), lambda key, text: handled.append(key) or True, 0)
+        print(f"{'first run':12} {row['status']:9} handled={row['handled']} quarantined={row['quarantined']}")
+        statuses = {consumer.run(Source(), lambda key, text: handled.append(key) or True, hour * 3600)["status"]
+                    for hour in range(1, 216)}
+        health = consumer.health()
+        print(f"{'215 reruns':12} {sorted(statuses)} handler calls={len(handled)} health={health['status']} "
+              f"quarantined={health['quarantined']} cursor={health['cursor']}")
+        print(f"{'held':12} {consumer.held()[0]['id']}: {consumer.held()[0]['reason']}")
+    finally:
+        consumer.close()
+
+
 def main():
     with TemporaryDirectory() as temp:
         alert_demo(temp)
         delivery_demo(temp)
+        quarantine_demo(temp)
         listener_demo()
         evidence_demo()
         store_demo(temp)

@@ -85,6 +85,30 @@ flowchart LR
 - A subprocess timeout must be longer than every route's connect timeout, or a dead route would time out as `uncertain` and never fall through. `run` refuses that configuration instead of silently losing the fallback.
 - The receipt names the route used and sets `primary_down` when the first route never connected, so a push that worked over the second route still reports that the first one is broken.
 
+## Poison-message quarantine
+
+[`quarantine.py`](../quarantine.py) keeps a cursor, per-message handler attempts, a bounded quarantine and the last run's status for one ordered consumer.
+
+```mermaid
+flowchart LR
+    A[Next message after the cursor] --> B{Fetched as bytes?}
+    B -->|No| C[Stop: degraded, cursor stays]
+    B -->|Yes| D{Readable plain, html or calendar part?}
+    D -->|No| H{Room in quarantine and under burst?}
+    D -->|Yes| E{Handler returned True?}
+    E -->|Yes| F[Advance the cursor]
+    E -->|No, under max_attempts| G[Stop: degraded, retry next run]
+    E -->|No, max_attempts reached| H
+    H -->|Yes| I[Hold with reason, advance the cursor]
+    H -->|No| C
+```
+
+- Parse and handler failures are told apart because only one of them can heal by itself. The same bytes parse the same way on every run, so an unparseable message is held at once. A handler can fail for a reason outside the message, so it gets `max_attempts` runs, and the cursor waits on it to keep the order.
+- Transport is never the message's fault. A fetch that raises or returns something other than bytes stops the run with the cursor in place. This keeps a provider outage loud, at the cost that a message whose fetch always fails also blocks.
+- The quarantine has a capacity and each run has a `burst` limit. When either is reached the run stops before the next failing message instead of holding it, so a parser break cannot quietly drain the inbox into quarantine.
+- Holding a message and moving the cursor past it happen in one transaction. A rerun lists only messages after the cursor, so it refetches nothing it held and handles nothing twice.
+- `health` reports the last run's status and the quarantine count separately. A held message is a reason for a person to look, not an outage, and the count never hides it. `release` marks held messages for one retry on the next run; one that fails again goes back with its attempt count raised.
+
 ## What changed for publication
 
 The release adds transactional decisions, input validation, explicit delivery acknowledgement and concurrency tests. The fixture timeline is invented and does not reproduce a private incident. The release does not claim these new components are deployed in the original runtime.
@@ -100,3 +124,5 @@ The release adds transactional decisions, input validation, explicit delivery ac
 `catalog_sync.py` is a new implementation of the incremental read rules of a private weekly watcher; the private module reads several public sites and is not published. It differs on purpose in four places: the private watcher retries a failed unit on later ticks with a backoff, while `tick` retries inside the cycle at once; the private catch-up line is one source's numeric id plus a publication-date rule for another, while `catalog_sync.py` has one integer sequence; the private closure is a separate check that needs consecutive daily complete inventories and, for some items, a manual check, while `closure` counts complete cycles and takes the item's own page as the second signal; and the private watcher clears a missing mark only on a complete cycle, while here any successful sighting clears it. Its fixtures are invented publishers and releases, not the private watcher's data.
 
 `route_fallback.py` and `guards/route-probe.sh` are new implementations of the transport fix the private system gained on 2026-11-25; the private module serves one fixed host alias with two routes and is not published. They differ on purpose in four places: the private check accepts a pre-session phrase anywhere in stderr, while `classify` needs every line to be a pre-session line and the connect or lookup line to name the route's own host; the private module does not compare the subprocess timeout with the connect timeout, while `run` refuses a timeout that would hide a dead route; the private module tags the result with the route, while `run` returns a receipt that also lists every attempt and flags a dead primary; and the private shell probe falls back on any probe failure, while `pick_route` stops on a host key that failed verification. The hosts and commands in the tests are invented.
+
+`quarantine.py` is a new implementation of a fix the private mail consumer gained on November 25, 2026; the private script reads live mail and is not published. It differs on purpose in four places: the private consumer holds a message as soon as the classify step raises, while here a handler failure gets `max_attempts` runs; the private consumer still holds every failing message in a run and marks the run degraded when three or more fail, while here the run stops at the `burst` limit; the private quarantine has no capacity, while this one stops the cursor when full; and the private calendar reader converts the event's time zone and keeps more fields, while `extract_text` returns the title and the start as written. Its fixtures are invented messages and a synthetic calendar entry.
