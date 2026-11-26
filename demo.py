@@ -11,6 +11,7 @@ from budget import budget, classify_run, record, settle
 from catalog_sync import Source, closure, mark, pending, tick as catalog_tick
 from delivery import DeliveryLedger
 from listener import check
+from polite_fetch import Identity, Provider, Response, classify as fetch_class, coverage, crawl
 from quarantine import Consumer
 from reliability import AlertGate, job_health
 from route_fallback import Route, run as route_run
@@ -248,6 +249,61 @@ def quarantine_demo(temp):
         consumer.close()
 
 
+def polite_demo():
+    print("\nPolite fetching (three synthetic providers, one honest identity, a virtual clock)")
+
+    class Clock:
+        t = 0.0
+
+        def now(self):
+            return self.t
+
+        def sleep(self, seconds):
+            self.t += seconds
+
+    me = Identity("demo-crawler", "1.0", "https://crawler.example.com/about")
+    challenge = Response(403, {"x-verification": "challenge"})
+
+    def site_a(entry, headers):  # a bot manager that challenges anything claiming to be a browser
+        if headers["user-agent"].startswith("Mozilla/"):
+            return Response(405, body="Human Verification")
+        if entry == "a-007":
+            return Response(404)
+        return Response(200, items=("item",) * 3)
+
+    a = Provider("provider-a")
+    pinned = sum(fetch_class(a, site_a(f"a-{i:03d}", {"user-agent": "Mozilla/5.0 Chrome/131.0"})) == "access_challenged"
+                 for i in range(40))
+    print(f"{'pinned UA':12} challenged on {pinned}/40 sources (the old configuration)")
+    clock = Clock()
+    row = coverage(crawl(a, [f"a-{i:03d}" for i in range(40)], site_a, clock, me))
+    print(f"{'provider-a':12} {row['verdict']:10} read={row['read']} dead={row['dead']}")
+
+    clock, times = Clock(), []
+
+    def site_b(entry, headers):  # an edge rule: more than 100 requests in a minute blocks the client
+        times.append(clock.now())
+        if len([t for t in times if t > clock.now() - 60]) > 100:
+            return Response(429, {"x-edge-result": "blocked"})
+        return Response(200, items=("item",))
+
+    report = crawl(Provider("provider-b"), [f"b-{i:03d}" for i in range(300)], site_b, clock, me)
+    row = coverage(report)
+    print(f"{'provider-b':12} {row['verdict']:10} read={row['read']} back-offs={report['backoffs']} "
+          f"rate={report['rate']}/{report['base_rate']} rpm recovered={[r['recovered'] for r in report['rounds']]}")
+
+    clock, calls = Clock(), []
+
+    def site_c(entry, headers):
+        calls.append(entry)
+        return challenge
+
+    report = crawl(Provider("provider-c", breaker=10), [f"c-{i:03d}" for i in range(200)], site_c, clock, me)
+    row = coverage(report)
+    print(f"{'provider-c':12} {row['verdict']:10} contacted={len(calls)} not contacted={row['not_contacted']} "
+          f"gaps={ {k: len(v) for k, v in row['gaps'].items()} }")
+
+
 def main():
     with TemporaryDirectory() as temp:
         alert_demo(temp)
@@ -260,6 +316,7 @@ def main():
     sleep_demo()
     catalog_demo()
     route_demo()
+    polite_demo()
     print("Delivery acknowledgements and sends above are simulated. No notification was sent.")
 
 
